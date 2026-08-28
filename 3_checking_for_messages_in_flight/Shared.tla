@@ -15,4 +15,12 @@ TC(R) ==
           IN RR \cup
                 {<<s ,t>> \in S \X S: << s, r >> \in RR /\ << r, t >> \in RR}
   IN TCR(S)
+
+
+CompareClocks(req1, req2) ==
+  \/ req1.timestamp < req2.timestamp
+  \/ req1.timestamp = req2.timestamp /\ req1.from < req2.from
+
+Max(a, b) == IF a > b THEN a ELSE b
+
 ====

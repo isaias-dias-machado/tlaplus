@@ -118,7 +118,7 @@ Receive ==
 SafePop ==
   \E p \in ProcSet:
     /\ queue[p] # <<>>
-    /\ \A req \in network: CompareClocks(Head(queue[p]), req)
+    /\ \A req \in network: req.to = p => CompareClocks(Head(queue[p]), req)
     \* enabled if there is no earlier request in flight
     /\ queue' = [queue EXCEPT ![p] = Tail(@)]
     /\ process_local_last_popped' =

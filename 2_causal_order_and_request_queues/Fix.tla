@@ -15,7 +15,8 @@ VARIABLE network
 since it makes every state distinct. As request creation occurs we will store
 causal edges representing request ids. *)
 VARIABLE causal_graph
-VARIABLE process_local_last_event_request_id
+VARIABLE process_local_sent_requests_set
+VARIABLE process_local_recv_requests_set
 
 (* Each process has a queue that stores requests as they arrive *)
 VARIABLE queue
@@ -35,7 +36,8 @@ Init ==
   /\ network = {}
   \*   /\ history = <<>>
   /\ causal_graph = {}
-  /\ process_local_last_event_request_id = [p \in ProcSet |-> NoVal]
+  /\ process_local_sent_requests_set = [p \in ProcSet |-> {}]
+  /\ process_local_recv_requests_set = [p \in ProcSet |-> {}]
   /\ request_id_counter = 1
   /\ queue = [p \in ProcSet |-> <<>>]
   /\ clock = [p \in ProcSet |-> 0]
@@ -49,7 +51,8 @@ TypeOK ==
   /\ clock \in [ProcSet -> Nat]
   /\ request_id_counter \in Nat
   /\ causal_graph \subseteq ( Nat \X Nat )
-  /\ process_local_last_event_request_id \in [ProcSet -> Nat \cup { NoVal }]
+  /\ process_local_sent_requests_set \in [ProcSet -> SUBSET Nat]
+  /\ process_local_recv_requests_set \in [ProcSet -> SUBSET Nat]
 
 ----
 BuildCausalOrderQueue(p) ==
@@ -83,37 +86,43 @@ Send ==
                ]
          IN /\ network' = network \cup { Req }
             /\ causal_graph' =
-                 IF process_local_last_event_request_id[from] = NoVal
-                 THEN causal_graph
-                 ELSE causal_graph \cup
-                     { << process_local_last_event_request_id[from],
-                          request_id_counter
-                       >>
-                     }
-            /\ process_local_last_event_request_id' =
-                 [process_local_last_event_request_id EXCEPT
+                 causal_graph \cup
+                     {<< old, request_id_counter >>:
+                       old \in process_local_sent_requests_set[from]
+                     } \cup
+                   {<< old, request_id_counter >>:
+                     old \in process_local_recv_requests_set[from]
+                   }
+            /\ process_local_sent_requests_set' =
+                 [process_local_sent_requests_set EXCEPT
                  ![from] =
-                 request_id_counter]
+                 @ \cup { request_id_counter }]
             /\ request_id_counter' = request_id_counter + 1
             /\ clock' = [clock EXCEPT ![from] = @ + 1]
-            /\ UNCHANGED << queue >>
+            /\ UNCHANGED << queue, process_local_recv_requests_set >>
 
 Receive ==
   \E req \in network:
-    /\ process_local_last_event_request_id' =
-         [process_local_last_event_request_id EXCEPT ![req.to] = req.req_id]
+    /\ process_local_recv_requests_set' =
+         [process_local_recv_requests_set EXCEPT
+         ![req.to] =
+         @ \cup { req.req_id }]
     /\ network' = network \ { req }
     /\ clock' = [clock EXCEPT ![req.to] = Max(@, req.timestamp) + 1]
     /\ queue' =
          [queue EXCEPT ![req.to] = SortSeq(Append(@, req), CompareClocks)]
-    /\ UNCHANGED << causal_graph, request_id_counter >>
+    /\ UNCHANGED << causal_graph,
+          request_id_counter,
+          process_local_sent_requests_set
+       >>
 
 Next == Send \/ Receive
 
 Spec ==
   Init /\
     [][Next]_<< network,
-       process_local_last_event_request_id,
+       process_local_sent_requests_set,
+       process_local_recv_requests_set,
        clock,
        queue,
        request_id_counter,
