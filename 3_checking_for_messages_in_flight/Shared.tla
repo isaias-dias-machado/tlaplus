@@ -17,7 +17,7 @@ TC(R) ==
   IN TCR(S)
 
 
-CompareClocks(req1, req2) ==
+IsFirstTimestampLessThanSecond(req1, req2) ==
   \/ req1.timestamp < req2.timestamp
   \/ req1.timestamp = req2.timestamp /\ req1.from < req2.from
 

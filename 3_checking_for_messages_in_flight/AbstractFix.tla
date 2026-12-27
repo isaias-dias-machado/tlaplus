@@ -7,14 +7,11 @@ CONSTANT MaxTimestamp
 
 ASSUME \A p \in ProcSet: p \in Nat
 
-(* Set of requests in flight *)
-VARIABLE network
-
-(* Each process has a queue that stores requests as they arrive *)
-VARIABLE queue
-
-(* Each process has a clock that which it uses to timestamp requests *)
-VARIABLE clock
+(* network  - Set of requests in flight *)
+(* queue    -  Each process has a queue that stores requests as they arrive *)
+(* clock    - Each process has a clock that which it uses to timestamp requests *)
+VARIABLE network, queue, clock
+vars == << network, queue, clock >>
 
 Shared == INSTANCE Shared
 
@@ -49,19 +46,18 @@ Receive ==
     /\ queue' =
          [queue EXCEPT
          ![req.to] =
-         SortSeq(Append(@, req), Shared!CompareClocks)]
+         SortSeq(Append(@, req), Shared!IsFirstTimestampLessThanSecond)]
 
 SafePop ==
   \E p \in ProcSet:
     /\ queue[p] # <<>>
-    /\ \A req \in network:
-         req.to = p => Shared!CompareClocks(Head(queue[p]), req)
-    \* enabled if there is no earlier request in flight
+    /\ \A req \in network: \* enabled if there is no earlier request in flight
+         Shared!IsFirstTimestampLessThanSecond(Head(queue[p]), req)
     /\ queue' = [queue EXCEPT ![p] = Tail(@)]
     /\ UNCHANGED << network, clock >>
 
 Next == Send \/ Receive \/ SafePop
 
-Spec == Init /\ [][Next]_<< network, clock, queue >>
+Spec == Init /\ [][Next]_vars
 
 ====

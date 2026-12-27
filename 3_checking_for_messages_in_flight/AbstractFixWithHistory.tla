@@ -7,11 +7,12 @@ CONSTANT MaxRequests
 
 ASSUME \A p \in ProcSet: p \in Nat
 
-(* The following four variables are not part of the protocol, they are used to
+(* The following five variables are not part of the protocol, they are used to
 generate state that can be checked by CausalOrderOK *)
-VARIABLE causal_graph_request_made
+VARIABLE causal_graph
+VARIABLE process_local_sent_requests_set
+VARIABLE process_local_recv_requests_set
 VARIABLE process_local_causal_graph_request_popped
-VARIABLE process_local_last_event_request_id
 VARIABLE process_local_last_popped
 
 
@@ -35,9 +36,10 @@ Constraint == request_id_counter <= MaxRequests
 Init ==
   /\ network = {}
   \*   /\ history = <<>>
-  /\ causal_graph_request_made = {}
+  /\ causal_graph = {}
+  /\ process_local_sent_requests_set = [p \in ProcSet |-> {}]
+  /\ process_local_recv_requests_set = [p \in ProcSet |-> {}]
   /\ process_local_causal_graph_request_popped = [p \in ProcSet |-> {}]
-  /\ process_local_last_event_request_id = [p \in ProcSet |-> NoVal]
   /\ process_local_last_popped = [p \in ProcSet |-> NoVal]
   /\ request_id_counter = 1
   /\ queue = [p \in ProcSet |-> <<>>]
@@ -51,8 +53,9 @@ TypeOK ==
   /\ queue \in [ProcSet -> Seq(RequestRecordSet)]
   /\ clock \in [ProcSet -> Nat]
   /\ request_id_counter \in Nat
-  /\ causal_graph_request_made \subseteq ( Nat \X Nat )
-  /\ process_local_last_event_request_id \in [ProcSet -> Nat \cup { NoVal }]
+  /\ causal_graph \subseteq ( Nat \X Nat )
+  /\ process_local_sent_requests_set \in [ProcSet -> SUBSET Nat]
+  /\ process_local_recv_requests_set \in [ProcSet -> SUBSET Nat]
   /\ process_local_causal_graph_request_popped \in
        [ProcSet -> SUBSET ( Nat \X Nat )]
   /\ process_local_last_popped \in [ProcSet -> Nat \cup { NoVal }]
@@ -60,12 +63,12 @@ TypeOK ==
 ----
 CausalOrderOK ==
   \A p \in ProcSet:
-    \A x \in Shared!AllRequests(causal_graph_request_made):
+    \A x \in Shared!AllRequests(causal_graph):
       << x, x >> \notin
-        Shared!TC(causal_graph_request_made \cup
+        Shared!TC(causal_graph \cup
             process_local_causal_graph_request_popped[p])
 ----
-CompareClocks(req1, req2) ==
+IsFirstTimestampLessThanSecond(req1, req2) ==
   \/ req1.timestamp < req2.timestamp
   \/ req1.timestamp = req2.timestamp /\ req1.from < req2.from
 
@@ -82,35 +85,39 @@ Send ==
                  timestamp |-> clock[from]
                ]
          IN /\ network' = network \cup { Req }
-            /\ causal_graph_request_made' =
-                 IF process_local_last_event_request_id[from] = NoVal
-                 THEN causal_graph_request_made
-                 ELSE causal_graph_request_made \cup
-                     { << process_local_last_event_request_id[from],
-                          request_id_counter
-                       >>
-                     }
-            /\ process_local_last_event_request_id' =
-                 [process_local_last_event_request_id EXCEPT
+            /\ causal_graph' =
+                 causal_graph \cup
+                     {<< old, request_id_counter >>:
+                       old \in process_local_sent_requests_set[from]
+                     } \cup
+                   {<< old, request_id_counter >>:
+                     old \in process_local_recv_requests_set[from]
+                   }
+            /\ process_local_sent_requests_set' =
+                 [process_local_sent_requests_set EXCEPT
                  ![from] =
-                 request_id_counter]
+                 @ \cup { request_id_counter }]
             /\ request_id_counter' = request_id_counter + 1
             /\ clock' = [clock EXCEPT ![from] = @ + 1]
             /\ UNCHANGED << queue,
+                  process_local_recv_requests_set,
                   process_local_causal_graph_request_popped,
                   process_local_last_popped
                >>
 
 Receive ==
   \E req \in network:
-    /\ process_local_last_event_request_id' =
-         [process_local_last_event_request_id EXCEPT ![req.to] = req.req_id]
+    /\ process_local_recv_requests_set' =
+         [process_local_recv_requests_set EXCEPT
+         ![req.to] =
+         @ \cup { req.req_id }]
     /\ network' = network \ { req }
     /\ clock' = [clock EXCEPT ![req.to] = Max(@, req.timestamp) + 1]
     /\ queue' =
-         [queue EXCEPT ![req.to] = SortSeq(Append(@, req), CompareClocks)]
-    /\ UNCHANGED << causal_graph_request_made,
+         [queue EXCEPT ![req.to] = SortSeq(Append(@, req), IsFirstTimestampLessThanSecond)]
+    /\ UNCHANGED << causal_graph,
           request_id_counter,
+          process_local_sent_requests_set,
           process_local_causal_graph_request_popped,
           process_local_last_popped
        >>
@@ -118,7 +125,7 @@ Receive ==
 SafePop ==
   \E p \in ProcSet:
     /\ queue[p] # <<>>
-    /\ \A req \in network: req.to = p => CompareClocks(Head(queue[p]), req)
+    /\ \A req \in network: req.to = p => IsFirstTimestampLessThanSecond(Head(queue[p]), req)
     \* enabled if there is no earlier request in flight
     /\ queue' = [queue EXCEPT ![p] = Tail(@)]
     /\ process_local_last_popped' =
@@ -131,9 +138,10 @@ SafePop ==
            @ \cup
              { << process_local_last_popped[p], process_local_last_popped'[p] >>
              }]
-    /\ UNCHANGED << causal_graph_request_made,
+    /\ UNCHANGED << causal_graph,
           network,
-          process_local_last_event_request_id,
+          process_local_sent_requests_set,
+          process_local_recv_requests_set,
           request_id_counter,
           clock
        >>
@@ -143,13 +151,14 @@ Next == Send \/ Receive \/ SafePop
 Spec ==
   Init /\
     [][Next]_<< network,
+       process_local_sent_requests_set,
+       process_local_recv_requests_set,
        process_local_causal_graph_request_popped,
        process_local_last_popped,
-       process_local_last_event_request_id,
        clock,
        queue,
        request_id_counter,
-       causal_graph_request_made
+       causal_graph
     >>
 
 ====
